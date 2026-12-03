@@ -504,7 +504,21 @@ export interface ConnectedAccount {
   charges_enabled: boolean;
   /** Se a conta pode sacar: verificada, com a conta bancária verificada. */
   payouts_enabled: boolean;
+  /** `closed` depois de `closeAccount` ou de a equipa a fechar: só se lê, e não reabre. */
+  status: AccountStatus;
+  /** Quando a conta fechou, ou `null`. */
+  closed_at: string | null;
+  /** O motivo do fecho, como quem fechou o escreveu. */
+  closed_reason: string;
   created_at: string;
+}
+
+export type AccountStatus = "active" | "closed";
+export declare const AccountStatuses: Readonly<{ ACTIVE: "active"; CLOSED: "closed" }>;
+
+export interface CloseAccountParams {
+  /** O motivo, até 500 carateres, como a plataforma o quer guardar. */
+  reason?: string;
 }
 
 /** Dinheiro com sinal: um saldo pode ser negativo. `amount` em `bigint`, em unidades menores. */
@@ -659,6 +673,7 @@ export declare class SpollyPayments {
   listAccounts(params?: ListConnectedAccountsParams, options?: RequestOptions): Promise<List<ConnectedAccount>>;
   getConnectedAccount(id: string, options?: RequestOptions): Promise<ConnectedAccount>;
   updateAccount(id: string, params: ConnectedAccountParams, options?: RequestOptions): Promise<ConnectedAccount>;
+  closeAccount(id: string, params?: CloseAccountParams, options?: PostOptions): Promise<ConnectedAccount>;
   uploadAccountDocument(id: string, params: UploadDocumentParams, options?: PostOptions): Promise<AccountDocument>;
   setAccountBankAccount(id: string, params: BankAccountParams, options?: RequestOptions): Promise<ConnectedAccount>;
   getAccountBalance(id: string, options?: RequestOptions): Promise<Balance>;
@@ -715,6 +730,13 @@ export declare const ErrorCodes: Readonly<{
   COMMISSION_ALREADY_RELEASED: "comissao_ja_libertada";
   COUPON_CODE_TAKEN: "codigo_repetido";
   COUPON_INVALID: "cupao_invalido";
+  ACCOUNT_CLOSED: "conta_fechada";
+  ACCOUNT_HAS_BALANCE: "conta_com_saldo";
+  ACCOUNT_HAS_PAYOUTS_IN_PROGRESS: "conta_com_saques_em_curso";
+  ACCOUNT_HAS_PENDING_COMMISSIONS: "conta_com_comissoes_por_libertar";
+  ACCOUNT_HAS_PAYMENTS_IN_PROGRESS: "conta_com_pagamentos_em_curso";
+  DISPOSABLE_EMAIL: "email_descartavel";
+  CONNECTED_ACCOUNTS_LIMIT: "limite_de_contas_ligadas";
   INTERNAL: "erro_interno";
   UNAVAILABLE: "indisponivel";
   UNREADABLE_ERROR: "resposta_ilegivel";

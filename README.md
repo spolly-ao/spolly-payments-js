@@ -36,6 +36,7 @@ pacote fica com o nome `@spolly-ao/spolly-payments`, que é o que se importa.
 | | `listAccounts({ limit, starting_after, reference }, { signal })` | `GET /v1/accounts` |
 | | `getConnectedAccount(id, { signal })` | `GET /v1/accounts/{id}` |
 | | `updateAccount(id, params, { signal })` | `PATCH /v1/accounts/{id}` |
+| | `closeAccount(id, { reason }, { idempotencyKey, signal })` | `POST /v1/accounts/{id}/close`: só com o saldo a zero e nada em curso; não reabre |
 | | `uploadAccountDocument(id, { type, file, filename }, { idempotencyKey, signal })` | `POST /v1/accounts/{id}/documents`, em multipart |
 | | `setAccountBankAccount(id, { iban, holder, holder_tax_id, proof_document }, { signal })` | `PUT /v1/accounts/{id}/bank_account` |
 | | `getAccountBalance(id, { signal })` | `GET /v1/accounts/{id}/balance` |
@@ -50,7 +51,7 @@ pacote fica com o nome `@spolly-ao/spolly-payments`, que é o que se importa.
 | | `SpollyError` (`status`, `code`, `userMessage`, `fields`, `idempotencyKey`, `hint`, `docUrl`; a dica e o endereço vão também no `message`), `ErrorCodes` | As recusas da API |
 | | `SpollyConnectionError`, `SpollyInvalidResponseError` | A API não respondeu; uma resposta que não se lê |
 | | `PaymentMethods` (com `BANK_TRANSFER` e `DIRECT_DEBIT`, só em AOA e só quando pedidos por nome), `Renewals` (`AUTOMATIC`, `NOTICE`: o `renewal` da subscrição), `Settlements` (`BALANCE`, `MERCHANT_ACCOUNT`: o `settlement` de um pagamento; na transferência bancária, o dinheiro entra direto na conta do comerciante, que o confirma no painel, e a taxa sai do saldo dele; uma transferência não se estorna pela API, `PAID_TO_MERCHANT_ACCOUNT`) | Os valores do contrato |
-| | `DocumentTypes` (`IDENTITY_DOCUMENT`, `BANK_ACCOUNT_PROOF`), `ACCOUNT_HEADER` | Os documentos da verificação de uma conta ligada; o nome do cabeçalho |
+| | `DocumentTypes` (`IDENTITY_DOCUMENT`, `BANK_ACCOUNT_PROOF`), `AccountStatuses` (`ACTIVE`, `CLOSED`: o `status` de uma conta ligada), `ACCOUNT_HEADER` | Os documentos da verificação e os estados de uma conta ligada; o nome do cabeçalho |
 | | `isPaid(sessao)`, `newIdempotencyKey()`, `parseJSON(texto)` | Ajudas |
 | `@spolly-ao/spolly-payments/webhook` (e reexportados na raiz) | `constructEvent`, `verifySignature`, `sign`, `WebhookVerificationError`, `Reasons`, `SIGNATURE_HEADER` | A assinatura dos webhooks |
 
@@ -247,12 +248,34 @@ const saque = await spolly.createAccountPayout(conta.id, { amount: 2500000n }); 
 - Recusas próprias: `ACCOUNT_NOT_FOUND`, `PAYOUT_NOT_FOUND`, `REFERENCE_TAKEN`,
   `VERIFICATION_LOCKED`, `TOO_MANY_DOCUMENTS`, `ACCOUNT_NOT_VERIFIED`,
   `BANK_ACCOUNT_NOT_VERIFIED`, `NEGATIVE_BALANCE`, `INSUFFICIENT_BALANCE`,
-  `PAYOUT_REFUSED`.
+  `PAYOUT_REFUSED`, `ACCOUNT_CLOSED`.
+- Em produção, a criação recusa um email de caixa descartável
+  (`DISPOSABLE_EMAIL`, 422) e para quando a plataforma cria contas demais numa
+  hora (`CONNECTED_ACCOUNTS_LIMIT`, 429, até a contagem da última hora descer).
+  Em teste, o antifraude só regista, e a conta nasce.
+
+### Fechar uma conta ligada
+
+```js
+const fechada = await spolly.closeAccount(conta.id, { reason: "Afiliado recusado: conta falsa." },
+  { idempotencyKey: "fechar-vendedor_481" });
+// fechada.status === AccountStatuses.CLOSED, com closed_at e closed_reason
+```
+
+- Só fecha com o saldo a zero (`ACCOUNT_HAS_BALANCE`), sem saques pedidos ou
+  aprovados (`ACCOUNT_HAS_PAYOUTS_IN_PROGRESS`), sem comissões por libertar
+  (`ACCOUNT_HAS_PENDING_COMMISSIONS`) e sem pagamentos por confirmar nem
+  subscrições ativas (`ACCOUNT_HAS_PAYMENTS_IN_PROGRESS`), todos 409.
+- Fechada, a conta lê-se mas não recebe pagamentos, comissões nem saques, e
+  qualquer escrita nela (dados, documentos, conta bancária, saques, comissões,
+  ou `withAccount`) é `ACCOUNT_CLOSED` (409). Sai o evento `account.closed`.
+- Não reabre. Fechar outra vez devolve a conta; para voltar a trabalhar com a
+  mesma pessoa, cria-se outra conta, com outra `reference`.
 
 Os eventos de uma conta ligada chegam aos webhooks da plataforma (o
 `merchant_id` é a plataforma), com a conta em `evento.account`; sem esse campo,
-o evento é do próprio comerciante. Há quatro tipos novos: `account.updated` (o
-objeto é a conta), `balance.available` (o saldo), `payout.created` e
+o evento é do próprio comerciante. Há cinco tipos novos: `account.updated` e
+`account.closed` (o objeto é a conta), `balance.available` (o saldo), `payout.created` e
 `payout.processing`, além do `payout.paid` e do `payout.failed`.
 
 ```js

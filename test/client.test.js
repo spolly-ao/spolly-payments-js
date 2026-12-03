@@ -21,6 +21,7 @@ import {
   Settlements,
   ACCOUNT_HEADER,
   DocumentTypes,
+  AccountStatuses,
 } from "../src/index.js";
 
 const SESSAO = `{"id":"cs_test_4f8Gk2LmQ9rT1vXz7bN3cH6sW0pY5aDe","object":"checkout_session","mode":"test","status":"complete",
@@ -472,7 +473,11 @@ test("as subscrições", async () => {
 const CONTA_LIGADA = `{"id":"mer_01JA9VENDEDOR000","object":"account","mode":"test","name":"Kizomba Eventos","legal_name":"Joana Manuel","tax_id":"",
 "email":"joana@kizomba.ao","phone":"+244923456789","reference":"vendedor_481","metadata":{"plano":"pro"},
 "verification":{"status":"pending","reason":"","missing":["identity_document","bank_account"]},"bank_account":null,"documents":[],
-"charges_enabled":true,"payouts_enabled":false,"created_at":"2026-11-29T08:55:00Z"}`;
+"charges_enabled":true,"payouts_enabled":false,"status":"active","closed_at":null,"closed_reason":"","created_at":"2026-11-29T08:55:00Z"}`;
+const CONTA_FECHADA = CONTA_LIGADA.replace('"charges_enabled":true', '"charges_enabled":false').replace(
+  '"status":"active","closed_at":null,"closed_reason":""',
+  '"status":"closed","closed_at":"2026-12-03T16:00:00Z","closed_reason":"Afiliado recusado: conta falsa."',
+);
 const DOCUMENTO = `{"id":"doc_01JA9BI","object":"account_document","type":"identity_document","file_name":"bi.pdf","content_type":"application/pdf","size":182340,"created_at":"2026-11-29T08:58:00Z"}`;
 const SALDO = `{"object":"balance","account":"mer_01JA9VENDEDOR000","available":[{"amount":-90071992547409930,"currency":"AOA"}],"pending":[{"amount":250000,"currency":"AOA"}],"reserved":[]}`;
 const SAQUE = `{"id":"po_01JA9P","object":"payout","amount":{"amount":2500000,"currency":"AOA"},"status":"pending","created_at":"2026-11-30T10:15:00Z","metadata":{"pedido_na_plataforma":"saq_9921"}}`;
@@ -608,6 +613,59 @@ test("o saldo de uma conta ligada vem em bigint, e pode ser negativo", async () 
   ]) {
     responder = () => [200, {}, corpo];
     await assert.rejects(c.getAccountBalance(VENDEDOR), SpollyInvalidResponseError);
+  }
+});
+
+test("fechar uma conta ligada, que não reabre, e as razões por que não fecha", async () => {
+  responder = () => [200, {}, CONTA_FECHADA];
+  // Pela cópia com a conta: a rota do fecho, como as outras /v1/accounts, nunca leva o cabeçalho.
+  const c = cliente().withAccount("mer_01JA9OUTRA00000");
+  const fechada = await c.closeAccount(VENDEDOR, { reason: "Afiliado recusado: conta falsa." }, { idempotencyKey: "fechar-vendedor_481" });
+  assert.equal(fechada.status, AccountStatuses.CLOSED);
+  assert.equal(fechada.closed_at, "2026-12-03T16:00:00Z");
+  assert.equal(fechada.closed_reason, "Afiliado recusado: conta falsa.");
+  assert.equal(fechada.charges_enabled, false);
+  // Fechar outra vez devolve a conta.
+  assert.equal((await c.closeAccount("mer_a/b")).status, "closed");
+  assert.deepEqual(
+    pedidos.map((p) => [p.metodo, p.caminho, p.corpo]),
+    [
+      ["POST", `/v1/accounts/${VENDEDOR}/close`, `{"reason":"Afiliado recusado: conta falsa."}`],
+      ["POST", "/v1/accounts/mer_a%2Fb/close", "{}"],
+    ],
+  );
+  assert.equal(pedidos[0].cab["idempotency-key"], "fechar-vendedor_481");
+  assert.match(pedidos[1].cab["idempotency-key"], UUID4);
+  for (const p of pedidos) assert.equal(p.cab["spolly-account"], undefined);
+  assert.equal(AccountStatuses.ACTIVE, "active");
+
+  for (const [estado, codigo, nome] of [
+    [409, "conta_com_saldo", "ACCOUNT_HAS_BALANCE"],
+    [409, "conta_com_saques_em_curso", "ACCOUNT_HAS_PAYOUTS_IN_PROGRESS"],
+    [409, "conta_com_comissoes_por_libertar", "ACCOUNT_HAS_PENDING_COMMISSIONS"],
+    [409, "conta_com_pagamentos_em_curso", "ACCOUNT_HAS_PAYMENTS_IN_PROGRESS"],
+    [404, "conta_nao_existe", "ACCOUNT_NOT_FOUND"],
+  ]) {
+    assert.equal(ErrorCodes[nome], codigo);
+    responder = () => [estado, {}, JSON.stringify({ erro: codigo, mensagem: "recusado" })];
+    await assert.rejects(c.closeAccount(VENDEDOR), (e) => e instanceof SpollyError && e.status === estado && e.code === codigo);
+  }
+  // Uma conta fechada recusa as escritas.
+  assert.equal(ErrorCodes.ACCOUNT_CLOSED, "conta_fechada");
+  responder = () => [409, {}, `{"erro":"conta_fechada","mensagem":"A conta ligada está fechada."}`];
+  await assert.rejects(c.updateAccount(VENDEDOR, { name: "x" }), (e) => e.status === 409 && e.code === ErrorCodes.ACCOUNT_CLOSED);
+  // O antifraude da criação, em produção.
+  assert.equal(ErrorCodes.DISPOSABLE_EMAIL, "email_descartavel");
+  responder = () => [422, {}, `{"erro":"email_descartavel","mensagem":"Email descartável."}`];
+  await assert.rejects(c.createAccount({ name: "x", email: "x@mailinator.com" }), (e) => e.status === 422 && e.code === ErrorCodes.DISPOSABLE_EMAIL);
+  assert.equal(ErrorCodes.CONNECTED_ACCOUNTS_LIMIT, "limite_de_contas_ligadas");
+  responder = () => [429, {}, `{"erro":"limite_de_contas_ligadas","mensagem":"Contas demais na última hora."}`];
+  await assert.rejects(c.createAccount({ name: "x" }), (e) => e.status === 429 && e.code === ErrorCodes.CONNECTED_ACCOUNTS_LIMIT);
+
+  // Uma resposta que não é uma conta nunca vira uma conta fechada.
+  for (const corpo of ["{}", "null", `{"id":"mer_1","object":"merchant","status":"closed"}`]) {
+    responder = () => [200, {}, corpo];
+    await assert.rejects(c.closeAccount(VENDEDOR), SpollyInvalidResponseError);
   }
 });
 

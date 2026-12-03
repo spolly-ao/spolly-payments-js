@@ -25,6 +25,7 @@ export declare class WebhookVerificationError extends Error {
 }
 
 export type EventType =
+  | "account.closed"
   | "account.updated"
   | "balance.available"
   | "checkout.session.expired"

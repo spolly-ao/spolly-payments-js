@@ -92,6 +92,16 @@ export const DocumentTypes = Object.freeze({
   BANK_ACCOUNT_PROOF: "bank_account_proof",
 });
 
+/**
+ * Os estados de uma conta ligada (o `status`): `active` recebe pagamentos,
+ * comissões e saques; `closed` fechou (`closeAccount`, ou pela equipa), só se
+ * lê, e não reabre.
+ */
+export const AccountStatuses = Object.freeze({
+  ACTIVE: "active",
+  CLOSED: "closed",
+});
+
 /** Os códigos de erro da API (o campo `erro` do corpo), estáveis. */
 export const ErrorCodes = Object.freeze({
   INVALID_REQUEST: "pedido_invalido",
@@ -161,6 +171,20 @@ export const ErrorCodes = Object.freeze({
   COUPON_CODE_TAKEN: "codigo_repetido",
   /** O `coupon` da sessão não existe, está desativado, expirado ou esgotado, é de outra moeda, ou não desconta neste valor (422). */
   COUPON_INVALID: "cupao_invalido",
+  /** A conta ligada está fechada: só se lê, e qualquer escrita nela (dados, documentos, conta bancária, saques, comissões, ou `withAccount`) é recusada (409). */
+  ACCOUNT_CLOSED: "conta_fechada",
+  /** A conta ligada ainda tem dinheiro (disponível, pendente, reserva ou negativo), e só fecha com o saldo a zero (409). */
+  ACCOUNT_HAS_BALANCE: "conta_com_saldo",
+  /** A conta ligada tem um saque pedido ou aprovado, e não fecha até ele terminar (409). */
+  ACCOUNT_HAS_PAYOUTS_IN_PROGRESS: "conta_com_saques_em_curso",
+  /** A conta ligada tem comissões por libertar, e não fecha (409). */
+  ACCOUNT_HAS_PENDING_COMMISSIONS: "conta_com_comissoes_por_libertar",
+  /** A conta ligada tem um pagamento por confirmar ou uma subscrição ativa, e não fecha (409). */
+  ACCOUNT_HAS_PAYMENTS_IN_PROGRESS: "conta_com_pagamentos_em_curso",
+  /** Em produção, o email da conta ligada é de um serviço de caixas descartáveis; em teste, o antifraude só regista (422). */
+  DISPOSABLE_EMAIL: "email_descartavel",
+  /** A plataforma criou contas ligadas demais na última hora, e a criação parou até a contagem descer (429). */
+  CONNECTED_ACCOUNTS_LIMIT: "limite_de_contas_ligadas",
   INTERNAL: "erro_interno",
   UNAVAILABLE: "indisponivel",
   /** Posto pelo SDK: a API respondeu com um erro cujo corpo não se lê. */
@@ -485,6 +509,23 @@ export class SpollyPayments {
    */
   updateAccount(id, params, options) {
     return this.#pedir("PATCH", caminhoDaConta(id), params, valido.contaLigada, options);
+  }
+
+  /**
+   * Fecha uma conta ligada (POST /v1/accounts/{id}/close): deixa de receber
+   * pagamentos, comissões e saques, os dados não mudam, e não reabre. Sai o
+   * evento `account.closed`. Só fecha com o saldo a zero (`conta_com_saldo`),
+   * sem saques pedidos ou aprovados (`conta_com_saques_em_curso`), sem
+   * comissões por libertar (`conta_com_comissoes_por_libertar`) e sem
+   * pagamentos por confirmar nem subscrições ativas
+   * (`conta_com_pagamentos_em_curso`). Fechar uma conta já fechada devolve a
+   * conta.
+   * @param {string} id
+   * @param {{ reason?: string }} [params]
+   * @param {{ idempotencyKey?: string, signal?: AbortSignal }} [options]
+   */
+  closeAccount(id, params = {}, options) {
+    return this.#pedir("POST", `${caminhoDaConta(id)}/close`, params, valido.contaLigada, options);
   }
 
   /**
